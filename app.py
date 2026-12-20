@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 
+import json
 import os, re, sys, time, random, requests, subprocess,ctypes
 from seleniumbase import SB
 
 # 环境变量配置(可以直接私库在双引号里填写)
+COOKIE        = os.environ.get("COOKIE") or ""           # 可选: 登录 Cookie 串, 有则优先用它跳过登录
 EMAIL         = os.environ.get("EMAIL") or ""           # 邮箱必填，登录和通知使用
 PASSWORD      = os.environ.get("PASSWORD") or ""        # 主用密码登录方式, 失败时才使用,必须填写
 TG_CHAT_ID    = os.environ.get("TG_CHAT_ID") or ""      # TG chat id,不填写不通知，需和bot token一起填写生效
@@ -278,6 +280,58 @@ def handle_turnstile(sb) -> bool:
     print("🛡️ 处理 Turnstile 验证...")
     return solve_turnstile(sb, timeout=75, tag="Turnstile", first_wait=15, max_clicks=2)
     
+
+def parse_cookies(raw: str):
+    """支持两种格式: 'name=value; name2=value2' 或 JSON 数组 [{name,value,domain,path}]"""
+    raw = (raw or "").strip()
+    if not raw:
+        return []
+    if raw.startswith("["):
+        try:
+            items = json.loads(raw)
+            return [c for c in items if isinstance(c, dict) and c.get("name") and c.get("value")]
+        except Exception:
+            return []
+    cookies = []
+    for part in raw.split(";"):
+        part = part.strip()
+        if "=" in part:
+            name, value = part.split("=", 1)
+            cookies.append({"name": name.strip(), "value": value.strip()})
+    return cookies
+
+def try_cookie_login(sb) -> bool:
+    """注入 COOKIE 后直达账单页, 成功返回 True"""
+    cookies = parse_cookies(COOKIE)
+    if not cookies:
+        print("ℹ️ 未配置 COOKIE, 走账号密码登录")
+        return False
+    print(f"🍪 检测到 COOKIE ({len(cookies)} 个), 尝试 Cookie 登录...")
+    try:
+        sb.open(BASE_URL)
+        sb.wait_for_ready_state_complete()
+        for c in cookies:
+            cookie = {"name": c["name"], "value": c["value"],
+                      "domain": c.get("domain") or "bot-hosting.net",
+                      "path": c.get("path") or "/", "secure": True}
+            try:
+                sb.driver.add_cookie(cookie)
+            except Exception as e:
+                print(f"⚠️ Cookie {c['name']} 注入失败: {str(e)[:80]}")
+        sb.open(f"{BASE_URL}/dash/billings")
+        sb.wait_for_ready_state_complete()
+        sb.sleep(3)
+        url = sb.get_current_url()
+        print(f"📝 Cookie 登录后URL: {url}, Title: {sb.get_title()}")
+        if "/dash/billings" in url and "/login" not in url and "error=" not in url:
+            print("✅ Cookie 登录成功, 已到达账单页")
+            return True
+        print("❌ Cookie 已失效或不完整, 回退账号密码登录")
+        return False
+    except Exception as e:
+        print(f"❌ Cookie 登录异常: {type(e).__name__}: {str(e)[:120]}, 回退账号密码登录")
+        return False
+
 # 获取当前出口ip
 def get_current_ip(proxy_server: str = "") -> str:
     proxies = None
@@ -509,8 +563,9 @@ def main():
         login_ok = False
         login_error = "Password 登录失败"
 
-        # 账号密码登录: Turnstile 没过就刷新整段重登, 最多 3 轮; 没过不硬提交
-        if EMAIL and PASSWORD:
+        # 优先 Cookie 登录跳过 Turnstile; 失败再账号密码登录 (最多 3 轮, 没过不硬提交)
+        login_ok = try_cookie_login(sb)
+        if not login_ok and EMAIL and PASSWORD:
             print("🚀 启动浏览器...")
             for attempt in range(1, 4):
                 try:
