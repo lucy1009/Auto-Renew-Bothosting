@@ -385,9 +385,10 @@ DATE_RE = (r"(\d{4}年\d{1,2}月\d{1,2}日"
            r"|\d{1,2}\s+[A-Za-z]{3,9}\.?\s+\d{4}"
            r"|[A-Za-z]{3,9}\.?\s+\d{1,2},?\s+\d{4})")
 
-# 冷却倒计时 (中英文): "Renewal cooldown 23:59:59" / "续期冷却中 23:59:59" 等
-COOLDOWN_RE = (r"(?:Renewal cooldown|Renew in|续期冷却|冷却中|后可续期|可续期倒计时)"
-               r"[^\d]{0,20}(\d{1,2}:\d{2}:\d{2})")
+# 冷却倒计时 (中英文): "Renewal cooldown 23:59:59" / "20:52:01 后可续期" 等 (时间可在关键词前或后)
+COOLDOWN_RE = (r"(?:(?:Renewal cooldown|Renew in|续期冷却|冷却中|可续期倒计时)"
+               r"[^\d]{0,20}(\d{1,2}:\d{2}:\d{2})"
+               r"|(\d{1,2}:\d{2}:\d{2})\s*(?:后可续期|后可再次续期|until renewal))")
 
 # 获取过期日期 (中英文界面)
 def extract_expiry_date(page_source: str) -> str:
@@ -497,11 +498,11 @@ def find_renew_state(sb, text=""):
     for i, btn in enumerate(buttons):
         m = re.search(COOLDOWN_RE, btn, re.I)
         if m:
-            return ("cooldown", m.group(1), btn, None)
+            return ("cooldown", m.group(1) or m.group(2), btn, None)
     # 倒计时也可能不在按钮上, 在页面文本里兜底找一次
     m = re.search(COOLDOWN_RE, text or page_text(sb), re.I)
     if m:
-        return ("cooldown", m.group(1), "", None)
+        return ("cooldown", m.group(1) or m.group(2), "", None)
     for i, btn in enumerate(buttons):
         if _RENEW_TEXT_RE.search(btn) or btn.strip() in ("续期", "Renew"):
             if mark_button(sb, i, "__renew_btn__"):
@@ -714,7 +715,7 @@ def main():
             new_expiry = get_expiry_from_dom(sb) or extract_expiry_date(new_page_text)
             new_match = re.search(COOLDOWN_RE, new_page_text, re.I)
             if new_match:
-                new_countdown = new_match.group(1)
+                new_countdown = new_match.group(1) or new_match.group(2)
                 print(f"✅ 续期成功！新的倒计时: {new_countdown}")
                 if new_expiry:
                     print(f"📅 新的到期日期: {new_expiry}")
