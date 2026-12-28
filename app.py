@@ -738,7 +738,7 @@ def solve_turnstile(sb, timeout=120, tag="Turnstile", first_wait=FIRST_WAIT,
         if turnstile_token(sb):
             print(f"✅ {tag}已通过(已获取 token)")
             return True
-        if time.time() >= next_click and clicks < max_clicks:
+        if time.time() >= next_click:
             clicks += 1
             apply_timezone(sb)  # 时区覆盖可能在点击/重连后丢失, 每轮重设
             if is_ad_vignette(sb):   # 广告弹窗盖住验证框时先关掉
@@ -773,6 +773,37 @@ def solve_turnstile(sb, timeout=120, tag="Turnstile", first_wait=FIRST_WAIT,
 def handle_turnstile(sb, timeout=120, tag="Turnstile") -> bool:
     print("🛡️ 处理 Turnstile 验证...")
     return solve_turnstile(sb, timeout=timeout, tag=tag, first_wait=FIRST_WAIT)
+
+def get_current_ip(proxy_server: str = "") -> str:
+    proxies = None
+    if proxy_server:
+        proxies = {"http": proxy_server, "https": proxy_server}
+    response = requests.get("https://api.ip.sb/ip", proxies=proxies, timeout=15)
+    response.raise_for_status()
+    return response.text.strip()
+
+# 时间格式化
+def format_countdown(countdown_str: str) -> str:
+    try:
+        h, m, _ = countdown_str.split(':')
+        h = int(h)
+        m = int(m)
+        if h > 0:
+            return f"{h}h{m}min"
+        else:
+            return f"{m}min"
+    except Exception:
+        return countdown_str
+
+# 归一化日期为 YYYY/MM/DD
+def normalize_date(date_str: str) -> str:
+    parts = date_str.split('/')
+    if len(parts) == 3:
+        if len(parts[2]) == 4:   # MM/DD/YYYY
+            return f"{parts[2]}/{int(parts[0]):02d}/{int(parts[1]):02d}"
+        if len(parts[0]) == 4:   # YYYY/MM/DD
+            return f"{parts[0]}/{int(parts[1]):02d}/{int(parts[2]):02d}"
+    return date_str
 
 COOLDOWN_RE = (r"(?:(?:Renewal cooldown|Renew in|续期冷却|冷却中|可续期倒计时)"
                r"[^\d]{0,20}(\d{1,2}:\d{2}:\d{2})"
