@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 
-import json
 import os, re, sys, time, random, shutil, requests, subprocess,ctypes
 from seleniumbase import SB
 
@@ -13,7 +12,6 @@ for _stream in (sys.stdout, sys.stderr):
         pass
 
 # 环境变量配置(可以直接私库在双引号里填写)
-COOKIE        = os.environ.get("COOKIE") or ""           # 可选: 登录 Cookie 串, 有则优先用它跳过登录
 EMAIL         = os.environ.get("EMAIL") or ""           # 邮箱必填，登录和通知使用
 PASSWORD      = os.environ.get("PASSWORD") or ""        # 主用密码登录方式, 失败时才使用,必须填写
 TG_CHAT_ID    = os.environ.get("TG_CHAT_ID") or ""      # TG chat id,不填写不通知，需和bot token一起填写生效
@@ -776,111 +774,6 @@ def handle_turnstile(sb, timeout=120, tag="Turnstile") -> bool:
     print("🛡️ 处理 Turnstile 验证...")
     return solve_turnstile(sb, timeout=timeout, tag=tag, first_wait=FIRST_WAIT)
 
-def parse_cookies(raw: str):
-    """支持两种格式: 'name=value; name2=value2' 或 JSON 数组 [{name,value,domain,path}]"""
-    raw = (raw or "").strip()
-    if not raw:
-        return []
-    if raw.startswith("["):
-        try:
-            items = json.loads(raw)
-            return [c for c in items if isinstance(c, dict) and c.get("name") and c.get("value")]
-        except Exception:
-            return []
-    cookies = []
-    for part in raw.split(";"):
-        part = part.strip()
-        if "=" in part:
-            name, value = part.split("=", 1)
-            cookies.append({"name": name.strip(), "value": value.strip()})
-    return cookies
-
-def try_cookie_login(sb) -> bool:
-    """注入 COOKIE 后直达账单页, 成功返回 True"""
-    cookies = parse_cookies(COOKIE)
-    if not cookies:
-        print("ℹ️ 未配置 COOKIE, 走账号密码登录")
-        return False
-    print(f"🍪 检测到 COOKIE ({len(cookies)} 个), 尝试 Cookie 登录...")
-    try:
-        sb.open(BASE_URL)
-        sb.wait_for_ready_state_complete()
-        for c in cookies:
-            cookie = {"name": c["name"], "value": c["value"],
-                      "domain": c.get("domain") or "bot-hosting.net",
-                      "path": c.get("path") or "/", "secure": True}
-            try:
-                sb.driver.add_cookie(cookie)
-            except Exception as e:
-                print(f"⚠️ Cookie {c['name']} 注入失败: {str(e)[:80]}")
-        sb.open(f"{BASE_URL}/dash/billings")
-        sb.wait_for_ready_state_complete()
-        sb.sleep(3)
-        url = sb.get_current_url()
-        print(f"📝 Cookie 登录后URL: {url}, Title: {sb.get_title()}")
-        if "/dash/billings" in url and "/login" not in url and "error=" not in url:
-            print("✅ Cookie 登录成功, 已到达账单页")
-            return True
-        print("❌ Cookie 已失效或不完整, 回退账号密码登录")
-        return False
-    except Exception as e:
-        print(f"❌ Cookie 登录异常: {type(e).__name__}: {str(e)[:120]}, 回退账号密码登录")
-        return False
-
-# 获取当前出口ip
-def get_current_ip(proxy_server: str = "") -> str:
-    proxies = None
-    if proxy_server:
-        proxies = {"http": proxy_server, "https": proxy_server}
-    response = requests.get("https://api.ip.sb/ip", proxies=proxies, timeout=15)
-    response.raise_for_status()
-    return response.text.strip()
-
-# 时间格式化
-def format_countdown(countdown_str: str) -> str:
-    try:
-        h, m, _ = countdown_str.split(':')
-        h = int(h)
-        m = int(m)
-        if h > 0:
-            return f"{h}h{m}min"
-        else:
-            return f"{m}min"
-    except:
-        return countdown_str
-
-# 归一化日期为 YYYY/MM/DD (支持中英文界面)
-_MONTHS = {m: i + 1 for i, m in enumerate(
-    ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'])}
-def normalize_date(date_str: str) -> str:
-    s = date_str.strip()
-    m = re.match(r'(\d{4})年(\d{1,2})月(\d{1,2})日', s)
-    if m:
-        return f"{m.group(1)}/{int(m.group(2)):02d}/{int(m.group(3)):02d}"
-    m = re.match(r'(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})', s)
-    if m:
-        return f"{m.group(1)}/{int(m.group(2)):02d}/{int(m.group(3)):02d}"
-    m = re.match(r'(\d{1,2})/(\d{1,2})/(\d{4})', s)
-    if m:
-        a, b, y = int(m.group(1)), int(m.group(2)), m.group(3)
-        # a>12 只能是 DD/MM/YYYY; b>12 只能是 MM/DD/YYYY; 都 <=12 时按 MM/DD/YYYY
-        month, day = (b, a) if a > 12 else (a, b)
-        return f"{y}/{month:02d}/{day:02d}"
-    m = re.match(r'(\d{1,2})\s+([A-Za-z]{3,9})\.?\s+(\d{4})', s)
-    if m and m.group(2)[:3].lower() in _MONTHS:
-        return f"{m.group(3)}/{_MONTHS[m.group(2)[:3].lower()]:02d}/{int(m.group(1)):02d}"
-    m = re.match(r'([A-Za-z]{3,9})\.?\s+(\d{1,2}),?\s+(\d{4})', s)
-    if m and m.group(1)[:3].lower() in _MONTHS:
-        return f"{m.group(3)}/{_MONTHS[m.group(1)[:3].lower()]:02d}/{int(m.group(2)):02d}"
-    return s
-
-DATE_RE = (r"(\d{4}年\d{1,2}月\d{1,2}日"
-           r"|\d{4}[-/.]\d{1,2}[-/.]\d{1,2}"
-           r"|\d{1,2}/\d{1,2}/\d{4}"
-           r"|\d{1,2}\s+[A-Za-z]{3,9}\.?\s+\d{4}"
-           r"|[A-Za-z]{3,9}\.?\s+\d{1,2},?\s+\d{4})")
-
-# 冷却倒计时 (中英文): "Renewal cooldown 23:59:59" / "20:52:01 后可续期" 等 (时间可在关键词前或后)
 COOLDOWN_RE = (r"(?:(?:Renewal cooldown|Renew in|续期冷却|冷却中|可续期倒计时)"
                r"[^\d]{0,20}(\d{1,2}:\d{2}:\d{2})"
                r"|(\d{1,2}:\d{2}:\d{2})\s*(?:后可续期|后可再次续期|until renewal))")
@@ -1074,9 +967,8 @@ def main():
         login_ok = False
         login_error = "Password 登录失败"
 
-        # 优先 Cookie 登录跳过 Turnstile; 失败再账号密码登录 (最多 3 轮, 没过不硬提交)
-        login_ok = try_cookie_login(sb)
-        if not login_ok and EMAIL and PASSWORD:
+        # 账号密码登录 (最多 3 轮, Turnstile 没过不硬提交)
+        if EMAIL and PASSWORD:
             print("🚀 启动浏览器...")
             for attempt in range(1, 4):
                 try:
