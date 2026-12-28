@@ -795,15 +795,39 @@ def format_countdown(countdown_str: str) -> str:
     except Exception:
         return countdown_str
 
-# 归一化日期为 YYYY/MM/DD
+
+        return countdown_str
+
+# 归一化日期为 YYYY/MM/DD (支持中英文界面)
+_MONTHS = {m: i + 1 for i, m in enumerate(
+    ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'])}
 def normalize_date(date_str: str) -> str:
-    parts = date_str.split('/')
-    if len(parts) == 3:
-        if len(parts[2]) == 4:   # MM/DD/YYYY
-            return f"{parts[2]}/{int(parts[0]):02d}/{int(parts[1]):02d}"
-        if len(parts[0]) == 4:   # YYYY/MM/DD
-            return f"{parts[0]}/{int(parts[1]):02d}/{int(parts[2]):02d}"
-    return date_str
+    s = date_str.strip()
+    m = re.match(r'(\d{4})年(\d{1,2})月(\d{1,2})日', s)
+    if m:
+        return f"{m.group(1)}/{int(m.group(2)):02d}/{int(m.group(3)):02d}"
+    m = re.match(r'(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})', s)
+    if m:
+        return f"{m.group(1)}/{int(m.group(2)):02d}/{int(m.group(3)):02d}"
+    m = re.match(r'(\d{1,2})/(\d{1,2})/(\d{4})', s)
+    if m:
+        a, b, y = int(m.group(1)), int(m.group(2)), m.group(3)
+        # a>12 只能是 DD/MM/YYYY; b>12 只能是 MM/DD/YYYY; 都 <=12 时按 MM/DD/YYYY
+        month, day = (b, a) if a > 12 else (a, b)
+        return f"{y}/{month:02d}/{day:02d}"
+    m = re.match(r'(\d{1,2})\s+([A-Za-z]{3,9})\.?\s+(\d{4})', s)
+    if m and m.group(2)[:3].lower() in _MONTHS:
+        return f"{m.group(3)}/{_MONTHS[m.group(2)[:3].lower()]:02d}/{int(m.group(1)):02d}"
+    m = re.match(r'([A-Za-z]{3,9})\.?\s+(\d{1,2}),?\s+(\d{4})', s)
+    if m and m.group(1)[:3].lower() in _MONTHS:
+        return f"{m.group(3)}/{_MONTHS[m.group(1)[:3].lower()]:02d}/{int(m.group(2)):02d}"
+    return s
+
+DATE_RE = (r"(\d{4}年\d{1,2}月\d{1,2}日"
+           r"|\d{4}[-/.]\d{1,2}[-/.]\d{1,2}"
+           r"|\d{1,2}/\d{1,2}/\d{4}"
+           r"|\d{1,2}\s+[A-Za-z]{3,9}\.?\s+\d{4}"
+           r"|[A-Za-z]{3,9}\.?\s+\d{1,2},?\s+\d{4})")
 
 COOLDOWN_RE = (r"(?:(?:Renewal cooldown|Renew in|续期冷却|冷却中|可续期倒计时)"
                r"[^\d]{0,20}(\d{1,2}:\d{2}:\d{2})"
