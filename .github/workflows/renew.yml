@@ -36,7 +36,6 @@ jobs:
 
       - name: 🚀 运行续期脚本
         env:
-          COOKIE: ${{ secrets.COOKIE }}
           EMAIL: ${{ secrets.EMAIL }}
           PASSWORD: ${{ secrets.PASSWORD }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
