@@ -768,7 +768,7 @@ def solve_turnstile(sb, timeout=120, tag="Turnstile", first_wait=FIRST_WAIT,
             if cdp_ifr is not None:
                 print(f"🔎 CDP 穿透 iframe: {cdp_ifr}")
             if st.get("present") or st.get("iframe"):
-                tier = attempts % 4
+                tier = [2, 3, 0, 1][attempts % 4]  # 上游顺序: OS真实点击优先
                 attempts += 1
                 print(f"🖱️ 第 {clicks} 次点击 Turnstile 验证框 (方式 {tier + 1}/4)...")
                 click_turnstile(sb, tier=tier, xpad=xpad)
@@ -1120,7 +1120,7 @@ def is_no_deployment(text: str) -> bool:
 def log_buttons(sb):
     buttons = [b for b in list_buttons(sb) if b]
     print(f"🔍 页面按钮({len(buttons)}): " + " | ".join(buttons[:30])[:500])
-SCRIPT_VERSION = "2026-12-30-req-log-v7"
+SCRIPT_VERSION = "2026-12-30-upstream-click-v8"
 
 
 # 主流程
@@ -1259,7 +1259,7 @@ def main():
             try:
                 sb.sleep(2)
                 sb.click(outer_renew_selector)
-                sb.sleep(6)
+                sb.sleep(15)  # 上游等15秒让弹窗加载完
             except Exception as e:
                 print(f"❌ 点击外部按钮失败: {e}")
                 send_telegram_message(format_notification("❌ 续期失败", error="点击外部续期按钮出错"))
@@ -1331,6 +1331,21 @@ def main():
                         print("📸 已保存失败截图: turnstile_failed.png")
                     except Exception:
                         pass
+                    if renew_attempt < 3:
+                        print("🔄 Turnstile 未通过, 回账单页重新走弹窗流程...")
+                        try:
+                            sb.open(f"{BASE_URL}/dash/billings")
+                            sb.wait_for_ready_state_complete()
+                            sb.sleep(3)
+                            install_req_logger(sb)
+                        except Exception:
+                            pass
+                        _kind, _cd, _btn, _sel = find_renew_state(sb, wait_billing_content(sb))
+                        if _kind == "renew" and _sel:
+                            outer_renew_selector = _sel
+                            sb.click(_sel)
+                            sb.sleep(15)
+                            continue
                     print("❌ Turnstile 验证最终未通过，脚本退出")
                     send_telegram_message(format_notification("❌ 续期失败", error="Turnstile 验证未通过"))
                     return
