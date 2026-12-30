@@ -317,7 +317,6 @@ switch ($type) {
     }
     "hysteria2" {
         # Actions runner 无 IPv6 路由, UDP socket 绑 [::] 发 IPv4 会报 unreachable network
-        $outbound.domain_strategy = "ipv4_only"
         $outbound.inet4_bind_address = "0.0.0.0"
         $outbound.up_mbps = $up
         $outbound.down_mbps = $down
