@@ -104,6 +104,7 @@ $password = ""; $up = 100; $down = 100; $obfs = ""; $auth = ""
 $congestion = "bbr"; $udp_over_stream = $true; $zerortt = $false
 $username = ""; $password2 = ""; $socksver = "5"
 $insecure = $false; $alpn = ""; $mport = ""; $pin = ""; $obfs_pass = ""
+$ss_method = ""; $ss_pass = ""; $ss_plugin = ""; $ss_plugin_opts = ""
 
 switch ($proto) {
     "vless" {
@@ -228,6 +229,49 @@ switch ($proto) {
         $f = Get-QueryVal $query "fp"; if ($f) { $fp = $f }
         if ((Is-TrueVal (Get-QueryVal $query "insecure")) -or (Is-TrueVal (Get-QueryVal $query "allowInsecure"))) { $insecure = $true }
         if (-not $sni) { $sni = $server }
+    }
+    "ss" {
+        # SIP002: ss://base64(method:password)@host:port/?plugin=...
+        # 明文:   ss://method:password@host:port
+        # 旧格式: ss://base64(method:password@host:port)
+        $body = $content
+        if (-not $body.Contains("@")) {
+            try {
+                $b64 = $body.Replace("-", "+").Replace("_", "/")
+                while ($b64.Length % 4) { $b64 += "=" }
+                $body = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b64))
+            } catch { Write-Host "[ERROR] ss 链接 base64 解码失败"; exit 1 }
+        }
+        $at = $body.LastIndexOf("@")
+        if ($at -lt 0) { Write-Host "[ERROR] ss 链接缺少 @"; exit 1 }
+        $user_info = $body.Substring(0, $at)
+        $rest = $body.Substring($at + 1)
+        if (-not $user_info.Contains(":")) {
+            try {
+                $b64 = $user_info.Replace("-", "+").Replace("_", "/")
+                while ($b64.Length % 4) { $b64 += "=" }
+                $user_info = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b64))
+            } catch { Write-Host "[ERROR] ss 用户信息 base64 解码失败"; exit 1 }
+        }
+        $ci = $user_info.IndexOf(":")
+        if ($ci -lt 0) { Write-Host "[ERROR] ss 链接缺少 method:password"; exit 1 }
+        $ss_method = [uri]::UnescapeDataString($user_info.Substring(0, $ci))
+        $ss_pass = [uri]::UnescapeDataString($user_info.Substring($ci + 1))
+        $parts = Get-SplitQuery $rest
+        $hp = Split-HostPort ($parts[0].TrimEnd("/"))
+        $server = $hp[0]; $port = $hp[1]; $query = $parts[1]
+        $type = "shadowsocks"
+        $pl = Get-QueryVal $query "plugin"
+        if ($pl) {
+            $pl = [uri]::UnescapeDataString($pl)
+            $semi = $pl.IndexOf(";")
+            if ($semi -ge 0) {
+                $ss_plugin = $pl.Substring(0, $semi)
+                $ss_plugin_opts = $pl.Substring($semi + 1)
+            } else {
+                $ss_plugin = $pl
+            }
+        }
     }
     { $_ -in @("socks5", "socks") } {
         $at = $content.IndexOf("@")
@@ -377,6 +421,13 @@ switch ($type) {
             insecure    = $insecure
             utls        = @{ enabled = $true; fingerprint = $fp }
         }
+    }
+    "shadowsocks" {
+        $outbound.method = $ss_method
+        $outbound.password = $ss_pass
+        $outbound.network = "tcp"
+        if ($ss_plugin) { $outbound.plugin = $ss_plugin }
+        if ($ss_plugin_opts) { $outbound.plugin_opts = $ss_plugin_opts }
     }
     "socks" {
         if ($username) { $outbound.username = $username }
