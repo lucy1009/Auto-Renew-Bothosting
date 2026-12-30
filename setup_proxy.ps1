@@ -103,7 +103,7 @@ $fp = "chrome"; $pbk = ""; $sid = ""
 $password = ""; $up = 100; $down = 100; $obfs = ""; $auth = ""
 $congestion = "bbr"; $udp_over_stream = $true; $zerortt = $false
 $username = ""; $password2 = ""; $socksver = "5"
-$insecure = $false; $alpn = ""
+$insecure = $false; $alpn = ""; $mport = ""; $pin = ""; $obfs_pass = ""
 
 switch ($proto) {
     "vless" {
@@ -180,10 +180,14 @@ switch ($proto) {
         $hp = Split-HostPort ($parts[0].TrimEnd("/"))
         $server = $hp[0]; $port = $hp[1]; $query = $parts[1]
         $type = "hysteria2"
-        $ob = Get-QueryVal $query "obfs"; if ($ob) { $obfs = $ob }
+        $ob = Get-QueryVal $query "obfs"; if ($ob) { $obfs = [uri]::UnescapeDataString($ob) }
+        $obp = Get-QueryVal $query "obfs-password"; if ($obp) { $obfs_pass = [uri]::UnescapeDataString($obp) }
+        $mp = Get-QueryVal $query "mport"; if ($mp) { $mport = [uri]::UnescapeDataString($mp) }
+        $pn = Get-QueryVal $query "pinSHA256"; if ($pn) { $pin = [uri]::UnescapeDataString($pn) }
         $sn = Get-QueryVal $query "sni"; if ($sn) { $sni = $sn }
         $f = Get-QueryVal $query "fp"; if ($f) { $fp = $f }
         if ((Is-TrueVal (Get-QueryVal $query "insecure")) -or (Is-TrueVal (Get-QueryVal $query "allowInsecure"))) { $insecure = $true }
+        if ($auth) { $auth = [uri]::UnescapeDataString($auth) }
         if (-not $sni) { $sni = $server }
     }
     "tuic" {
@@ -314,8 +318,31 @@ switch ($type) {
     "hysteria2" {
         $outbound.up_mbps = $up
         $outbound.down_mbps = $down
-        if ($obfs) { $outbound.obfs = @{ type = "salamander"; password = $obfs } }
+        if ($mport) {
+            # 端口跳跃: mport=61000-62000 -> sing-box server_ports ["61000:62000"]
+            $ranges = @()
+            foreach ($r in $mport.Split(",")) {
+                $r = $r.Trim()
+                if ($r) { $ranges += ($r -replace "-", ":") }
+            }
+            if ($ranges.Count -gt 0) {
+                $outbound.Remove("server_port")
+                $outbound.server_ports = [string[]]$ranges
+                $outbound.hop_interval = "30s"
+                Write-Host "[INFO] hysteria2 端口跳跃: $($ranges -join ',')"
+            }
+        }
+        if ($obfs_pass) {
+            $outbound.obfs = @{ type = $(if ($obfs) { $obfs } else { "salamander" }); password = $obfs_pass }
+        } elseif ($obfs -and $obfs -ne "salamander") {
+            $outbound.obfs = @{ type = "salamander"; password = $obfs }
+        }
         if ($auth) { $outbound.password = $auth }
+        if ($pin -and -not $insecure) {
+            # sing-box 无证书指纹 pin 选项, pinSHA256 节点多为自签证书, 放行校验才能连
+            Write-Host "[WARN] 节点带 pinSHA256, sing-box 不支持指纹 pin, 改为 insecure 放行"
+            $insecure = $true
+        }
         $outbound.tls = @{ enabled = $true; server_name = $sni; insecure = $insecure }
     }
     "tuic" {
