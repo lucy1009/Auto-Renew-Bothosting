@@ -372,7 +372,7 @@ switch ($type) {
 }
 
 $config = [ordered]@{
-    log       = @{ level = "warn" }
+    log       = @{ level = "info" }
     inbounds  = @(
         @{ type = "socks"; tag = "socks-in"; listen = "127.0.0.1"; listen_port = 1080 },
         @{ type = "http"; tag = "http-in"; listen = "127.0.0.1"; listen_port = 1081 }
@@ -383,6 +383,32 @@ $config = [ordered]@{
 $json = $config | ConvertTo-Json -Depth 10
 [System.IO.File]::WriteAllText((Join-Path (Get-Location) "sing-box-config.json"), $json, (New-Object System.Text.UTF8Encoding($false)))
 Write-Host "[INFO] 已生成 sing-box-config.json"
+Write-Host "[DIAG] outbound 类型=$type server_ports=$($outbound.server_ports -join ',') server_port=$($outbound.server_port) tls_insecure=$insecure obfs=$([bool]$outbound.obfs) password已设置=$([bool]$outbound.password)"
+
+function Show-SingBoxLog {
+    foreach ($f in @("sing-box.log", "sing-box.err")) {
+        if (Test-Path $f) {
+            Get-Content $f -ErrorAction SilentlyContinue | Select-Object -Last 30 | ForEach-Object {
+                $line = [string]$_
+                if ($server) { $line = $line.Replace($server, "<node>") }
+                if ($sni) { $line = $line.Replace($sni, "<sni>") }
+                Write-Host "[sing-box] $line"
+            }
+        }
+    }
+}
+
+# 节点域名 DNS 解析诊断 (不打印解析出的 IP)
+try {
+    $addrs = [System.Net.Dns]::GetHostAddresses($server)
+    Write-Host "[DIAG] 节点域名 DNS 解析成功, 地址数=$($addrs.Count)"
+} catch {
+    Write-Host "[DIAG] 节点域名 DNS 解析失败: $($_.Exception.Message)"
+}
+
+# 配置校验
+& .\sing-box.exe check -c sing-box-config.json 2>&1 | ForEach-Object { Write-Host "[DIAG] sing-box check: $_" }
+Write-Host "[DIAG] sing-box check exit=$LASTEXITCODE"
 
 # ---------------- 启动 sing-box 并检测 ----------------
 Get-Process sing-box -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
@@ -395,24 +421,39 @@ Start-Sleep -Seconds 5
 
 if ($proc.HasExited) {
     Write-Host "[ERROR] sing-box 启动失败:"
-    if (Test-Path sing-box.log) { Get-Content sing-box.log -ErrorAction SilentlyContinue | Select-Object -Last 20 | ForEach-Object { Write-Host $_ } }
-    if (Test-Path sing-box.err) { Get-Content sing-box.err -ErrorAction SilentlyContinue | Select-Object -Last 20 | ForEach-Object { Write-Host $_ } }
+    Show-SingBoxLog
     exit 1
 }
 
 for ($i = 1; $i -le 3; $i++) {
-    $out = & curl.exe -x "socks5://127.0.0.1:1080" -s --max-time 15 "https://api.ipify.org" 2>$null
-    if ($LASTEXITCODE -eq 0 -and $out) {
+    $errFile = "curl-err.txt"
+    $out = & curl.exe -x "socks5h://127.0.0.1:1080" -sS --max-time 15 "https://api.ipify.org" 2>$errFile
+    $code = $LASTEXITCODE
+    if ($code -eq 0 -and $out) {
         Write-Host "[INFO] 代理可用, 出口 IP: $out"
         Write-EnvLine "IS_PROXY=true"
         Write-EnvLine "PROXY_SERVER=socks5://127.0.0.1:1080"
         exit 0
     }
-    Write-Host "[WARN] 代理检测失败 ($i/3)..."
+    $errText = ""
+    if (Test-Path $errFile) { $errText = (Get-Content $errFile -Raw -ErrorAction SilentlyContinue) }
+    Write-Host "[WARN] 代理检测失败 ($i/3) curl_exit=$code err=$errText"
     Start-Sleep -Seconds 3
 }
 
+# socks 失败时再试 http 入站, 区分入站问题和出站节点问题
+$out2 = & curl.exe -x "http://127.0.0.1:1081" -sS --max-time 15 "https://api.ipify.org" 2>curl-err2.txt
+$code2 = $LASTEXITCODE
+if ($code2 -eq 0 -and $out2) {
+    Write-Host "[INFO] http 入站代理可用, 出口 IP: $out2"
+    Write-EnvLine "IS_PROXY=true"
+    Write-EnvLine "PROXY_SERVER=http://127.0.0.1:1081"
+    exit 0
+}
+$errText2 = ""
+if (Test-Path curl-err2.txt) { $errText2 = (Get-Content curl-err2.txt -Raw -ErrorAction SilentlyContinue) }
+Write-Host "[WARN] http 入站检测失败 curl_exit=$code2 err=$errText2"
+
 Write-Host "[ERROR] 代理不可用"
-if (Test-Path sing-box.log) { Get-Content sing-box.log -ErrorAction SilentlyContinue | Select-Object -Last 20 | ForEach-Object { Write-Host $_ } }
-if (Test-Path sing-box.err) { Get-Content sing-box.err -ErrorAction SilentlyContinue | Select-Object -Last 20 | ForEach-Object { Write-Host $_ } }
+Show-SingBoxLog
 exit 1
