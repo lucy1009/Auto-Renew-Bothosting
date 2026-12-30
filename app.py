@@ -281,23 +281,35 @@ AD_CLOSE_SELECTORS = ('.continue-prompt-text', '#dismiss-button-element', '#dism
 AD_CLOSE_XPATHS = ('//*[normalize-space(text())="Close"]', '//*[normalize-space(text())="Done"]')
 _RECT_JS = "var r = arguments[0].getBoundingClientRect(); return [r.left, r.top, r.width, r.height];"
 
-# 盖住视口中心 / 占视口一半以上的非 Turnstile iframe => 广告弹窗还在
+# 宽高都占视口一半以上的非 Turnstile iframe => 插页广告弹窗还在。
+# 普通横幅广告 (如 728x90 / 1005x124) 高度不够, 不算弹窗, 不能误判。
 AD_VIGNETTE_IFRAME_JS = """
 var vw = window.innerWidth, vh = window.innerHeight;
 var ifr = document.querySelectorAll('iframe');
 for (var i = 0; i < ifr.length; i++) {
     var s = (ifr[i].src || '') + '|' + (ifr[i].id || '');
     if (s.indexOf('challenges.cloudflare.com') >= 0) continue;
+    var cs = window.getComputedStyle(ifr[i]);
+    if (cs.display === 'none' || cs.visibility === 'hidden') continue;
     var r = ifr[i].getBoundingClientRect();
     var coversCenter = r.left <= vw / 2 && r.right >= vw / 2 && r.top <= vh / 2 && r.bottom >= vh / 2;
-    if (coversCenter || (r.width >= vw / 2 && r.height >= vh / 2)) return true;
+    if (r.width >= vw / 2 && r.height >= vh / 2) return true;
+    if (coversCenter && r.width >= vw * 0.4 && r.height >= vh * 0.35) return true;
 }
 return false;
 """
 
-# 广告专属的节点出现在顶层文档里 (不在 iframe 里的情况)
+# 广告专属的节点出现在顶层文档里 (不在 iframe 里的情况)。
+# Google 广告代码会预埋隐藏的 dismiss 节点, 必须确认节点真的可见才算弹窗在。
 AD_VIGNETTE_NODE_JS = """
-return document.querySelector('#dismiss-button, #dismiss-button-element, .continue-prompt-text') !== null;
+var els = document.querySelectorAll('#dismiss-button, #dismiss-button-element, .continue-prompt-text');
+for (var i = 0; i < els.length; i++) {
+    var cs = window.getComputedStyle(els[i]);
+    if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+    var r = els[i].getBoundingClientRect();
+    if (r.width > 0 && r.height > 0) return true;
+}
+return false;
 """
 
 
@@ -557,8 +569,13 @@ def ensure_no_ad(sb, renew_selector=None) -> bool:
             pass
         sb.sleep(3)
         try:
-            sb.click(renew_selector)
-            sb.sleep(6)
+            # 刷新后旧的 #__renew_btn__ 标记已消失, 必须重新找续期按钮再点
+            _kind, _cd, _btn, _sel = find_renew_state(sb, wait_billing_content(sb))
+            if _kind == "renew" and _sel:
+                sb.click(_sel)
+                sb.sleep(6)
+            else:
+                print(f"⚠️ 刷新后未重新找到续期按钮 (kind={_kind})")
         except Exception as e:
             print(f"⚠️ 重新点击续期按钮失败: {e}")
     return not is_ad_vignette(sb)
@@ -978,7 +995,7 @@ def is_no_deployment(text: str) -> bool:
 def log_buttons(sb):
     buttons = [b for b in list_buttons(sb) if b]
     print(f"🔍 页面按钮({len(buttons)}): " + " | ".join(buttons[:30])[:500])
-SCRIPT_VERSION = "2026-12-26-ad-close-v3"
+SCRIPT_VERSION = "2026-12-30-ad-detect-v4"
 
 
 # 主流程
