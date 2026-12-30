@@ -1030,6 +1030,72 @@ def modal_button_state(sb):
     except Exception:
         return None
 
+_DIALOG_TEXT_JS = """
+var d = document.querySelector('div[role="dialog"]');
+return d ? (d.innerText || '').trim().replace(/\\s+/g, ' ').slice(0, 600) : '';
+"""
+
+def log_dialog_text(sb, tag):
+    try:
+        print(f"🔎 {tag}弹窗文字: {js(sb, _DIALOG_TEXT_JS, '')}")
+    except Exception:
+        pass
+
+_REQ_LOGGER_JS = """
+if (!window.__reqLogInstalled) {
+    window.__reqLogInstalled = true;
+    window.__reqLog = [];
+    var ofetch = window.fetch;
+    window.fetch = function() {
+        var args = arguments;
+        var url = (args[0] && args[0].url) || args[0] || '';
+        var method = (args[1] && args[1].method) || (args[0] && args[0].method) || 'GET';
+        return ofetch.apply(this, args).then(function(resp) {
+            try {
+                resp.clone().text().then(function(t) {
+                    window.__reqLog.push({m: method, u: String(url).split('?')[0],
+                                          s: resp.status, b: (t || '').slice(0, 300)});
+                }).catch(function(){});
+            } catch (e) {}
+            return resp;
+        });
+    };
+    var xo = XMLHttpRequest.prototype.open;
+    var xs = XMLHttpRequest.prototype.send;
+    XMLHttpRequest.prototype.open = function(m, u) {
+        this.__m = m; this.__u = u;
+        return xo.apply(this, arguments);
+    };
+    XMLHttpRequest.prototype.send = function() {
+        var self = this;
+        this.addEventListener('load', function() {
+            try {
+                window.__reqLog.push({m: self.__m, u: String(self.__u).split('?')[0],
+                                      s: self.status,
+                                      b: (self.responseText || '').slice(0, 300)});
+            } catch (e) {}
+        });
+        return xs.apply(this, arguments);
+    };
+}
+return true;
+"""
+
+def install_req_logger(sb):
+    try:
+        js(sb, _REQ_LOGGER_JS, True)
+    except Exception:
+        pass
+
+def log_req_log(sb):
+    try:
+        entries = js(sb, "return window.__reqLog || [];", []) or []
+    except Exception:
+        entries = []
+    for e in entries[-10:]:
+        body = re.sub(r'[A-Za-z0-9_\-\.]{40,}', '<redacted>', str(e.get("b", "")))
+        print(f"🔎 请求 {e.get('m')} {e.get('u')} -> {e.get('s')} {body[:200]}")
+
 def renew_succeeded(sb, current_expiry) -> bool:
     """不刷新页面, 先看成功提示 / 冷却倒计时 / 到期日变化"""
     try:
@@ -1054,7 +1120,7 @@ def is_no_deployment(text: str) -> bool:
 def log_buttons(sb):
     buttons = [b for b in list_buttons(sb) if b]
     print(f"🔍 页面按钮({len(buttons)}): " + " | ".join(buttons[:30])[:500])
-SCRIPT_VERSION = "2026-12-30-button-enabled-v6"
+SCRIPT_VERSION = "2026-12-30-req-log-v7"
 
 
 # 主流程
@@ -1189,6 +1255,7 @@ def main():
         # 点击外部续期按钮等待弹窗
         if outer_renew_selector:
             print("🔄 点击外部续期按钮，等待验证窗口...")
+            install_req_logger(sb)
             try:
                 sb.sleep(2)
                 sb.click(outer_renew_selector)
@@ -1315,6 +1382,7 @@ def main():
                     sb.sleep(2)
                 state = modal_button_state(sb)
                 print(f"🔎 点击前续期按钮状态: {state}")
+                log_dialog_text(sb, "点击前")
                 if state is None or state.get("disabled") or state.get("aria") == "true":
                     print("⚠️ 续期按钮仍不可用, 本轮不点击, 重新走弹窗流程...")
                     continue
@@ -1346,6 +1414,8 @@ def main():
                         ensure_no_ad(sb)
                 else:
                     print("⚠️ 点击后 15s 未确认续期成功")
+                    log_dialog_text(sb, "点击后")
+                    log_req_log(sb)
                 if renew_succeeded(sb, current_expiry):
                     break
                 if not dialog_present(sb):
