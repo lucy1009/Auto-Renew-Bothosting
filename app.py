@@ -1120,7 +1120,7 @@ def is_no_deployment(text: str) -> bool:
 def log_buttons(sb):
     buttons = [b for b in list_buttons(sb) if b]
     print(f"🔍 页面按钮({len(buttons)}): " + " | ".join(buttons[:30])[:500])
-SCRIPT_VERSION = "2026-12-30-upstream-click-v8"
+SCRIPT_VERSION = "2026-12-30-element-click-v9"
 
 
 # 主流程
@@ -1402,16 +1402,16 @@ def main():
                     print("⚠️ 续期按钮仍不可用, 本轮不点击, 重新走弹窗流程...")
                     continue
                 try:
-                    # 真实鼠标坐标点击优先, 避免 JS 点击对 React 按钮无效
-                    _mouse_click(sb, state["x"], state["y"])
+                    # 元素点击优先 (坐标点击在 SS 出口这轮没触发提交), 失败再坐标点击
+                    sb.click(selector, timeout=8)
                     modal_button_clicked = True
-                    print(f"✅ 已坐标点击弹窗续期按钮: '{modal_text}' ({state['x']:.0f}, {state['y']:.0f})")
+                    print(f"✅ 已点击弹窗续期按钮: '{modal_text}'")
                 except Exception as e:
-                    print(f"坐标点击失败 ({e}), 改用元素点击...")
+                    print(f"元素点击失败 ({e}), 改用坐标点击...")
                     try:
-                        sb.click(selector, timeout=8)
+                        _mouse_click(sb, state["x"], state["y"])
                         modal_button_clicked = True
-                        print(f"✅ 已点击弹窗续期按钮: '{modal_text}'")
+                        print(f"✅ 已坐标点击弹窗续期按钮: '{modal_text}' ({state['x']:.0f}, {state['y']:.0f})")
                     except Exception as e2:
                         print(f"续期按钮点击失败: {e2}")
                         log_buttons(sb)
