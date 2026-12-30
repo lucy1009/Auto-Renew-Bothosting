@@ -973,19 +973,53 @@ _MODAL_RENEW_RE = re.compile(
     r"Renew for 4 days|续期\s*4\s*天|确认续期|立即续期|延长\s*4\s*天", re.I)
 
 def find_modal_renew_button(sb):
-    # 先在弹窗里找, 再退到全页; 优先认"续期4天/确认续期"这类确认文案,
-    # 避免误点外层"续期免费套餐"按钮
-    for scope in ('div[role="dialog"]', ""):
-        buttons = list_buttons(sb, scope)
-        for pattern in (_MODAL_RENEW_RE, None):
-            for i, btn in enumerate(buttons):
-                if pattern is not None:
-                    hit = bool(pattern.search(btn))
-                else:
-                    hit = btn.strip() in ("续期", "Renew", "确认", "Confirm")
-                if hit and mark_button(sb, i, "__modal_renew_btn__", scope):
-                    return "#__modal_renew_btn__", btn
+    # 只在弹窗里找, 绝不退到全页: 账单页本身也有"续期 4 天"按钮,
+    # 点它只是重新打开弹窗, 不是提交续期 (2026-12-30 运行 #22 就是这样假点击的)
+    scope = 'div[role="dialog"]'
+    buttons = list_buttons(sb, scope)
+    print(f"🔍 弹窗内按钮({len(buttons)}): " + " | ".join(b for b in buttons if b)[:300])
+    for pattern in (_MODAL_RENEW_RE, None):
+        for i, btn in enumerate(buttons):
+            if pattern is not None:
+                hit = bool(pattern.search(btn))
+            else:
+                hit = btn.strip() in ("续期", "Renew", "确认", "Confirm")
+            if hit and mark_button(sb, i, "__modal_renew_btn__", scope):
+                return "#__modal_renew_btn__", btn
     return None, ""
+
+_DIALOG_PRESENT_JS = """
+var ds = document.querySelectorAll('div[role="dialog"]');
+for (var i = 0; i < ds.length; i++) {
+    var cs = window.getComputedStyle(ds[i]);
+    if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+    var r = ds[i].getBoundingClientRect();
+    if (r.width > 0 && r.height > 0) return true;
+}
+return false;
+"""
+
+def dialog_present(sb) -> bool:
+    try:
+        return bool(js(sb, _DIALOG_PRESENT_JS, False))
+    except Exception:
+        return False
+
+def renew_succeeded(sb, current_expiry) -> bool:
+    """不刷新页面, 先看成功提示 / 冷却倒计时 / 到期日变化"""
+    try:
+        text = page_text(sb)
+    except Exception:
+        return False
+    if re.search(r"Renewed for 4 days|Plan rescued|已续期|续期成功", text, re.I):
+        return True
+    if re.search(COOLDOWN_RE, text, re.I):
+        return True
+    try:
+        new_expiry = get_expiry_from_dom(sb) or extract_expiry_date(text)
+    except Exception:
+        new_expiry = None
+    return bool(new_expiry and current_expiry and new_expiry != current_expiry)
 
 def is_no_deployment(text: str) -> bool:
     return any(k in text for k in (
@@ -995,7 +1029,7 @@ def is_no_deployment(text: str) -> bool:
 def log_buttons(sb):
     buttons = [b for b in list_buttons(sb) if b]
     print(f"🔍 页面按钮({len(buttons)}): " + " | ".join(buttons[:30])[:500])
-SCRIPT_VERSION = "2026-12-30-ad-detect-v4"
+SCRIPT_VERSION = "2026-12-30-modal-retry-v5"
 
 
 # 主流程
@@ -1139,74 +1173,128 @@ def main():
                 send_telegram_message(format_notification("❌ 续期失败", error="点击外部续期按钮出错"))
                 return
 
-            # 点击后偶尔盖着 Google 广告弹窗: 检测到就点它的 Close 关闭, 没有就跳过
-            ensure_no_ad(sb, outer_renew_selector)
+            # 续期弹窗流程最多走 3 轮: 广告关闭可能把弹窗一起关掉,
+            # 弹窗没了就重新点外层按钮再来, 不要点账单页上的同名按钮假装提交
+            modal_button_clicked = False
+            for renew_attempt in range(1, 4):
+                print(f"🔄 续期弹窗流程第 {renew_attempt} 轮, 弹窗存在={dialog_present(sb)}")
+                # 点击后偶尔盖着 Google 广告弹窗: 检测到就点它的 Close 关闭, 没有就跳过
+                ensure_no_ad(sb, outer_renew_selector)
 
-            # 有时会先弹出 "Ads keep the free plan free" 提示框, 需先点
-            # "Continue with the free plan" 才能进入续期弹窗 (有时不弹, 直接进弹窗)
-            continue_selectors = [
-                'button:contains("Continue with the free plan")',
-                'div[role="dialog"] button.btn-ghost:contains("Continue with the free plan")',
-                'xpath://button[contains(normalize-space(.), "Continue with the free plan")]',
-            ]
-            for _ in range(15):
-                clicked = False
-                for sel in continue_selectors:
+                # 有时会先弹出 "Ads keep the free plan free" 提示框, 需先点
+                # "Continue with the free plan" 才能进入续期弹窗 (有时不弹, 直接进弹窗)
+                continue_selectors = [
+                    'button:contains("Continue with the free plan")',
+                    'div[role="dialog"] button.btn-ghost:contains("Continue with the free plan")',
+                    'xpath://button[contains(normalize-space(.), "Continue with the free plan")]',
+                    'xpath://button[contains(normalize-space(.), "继续使用免费套餐")]',
+                ]
+                for _ in range(15):
+                    clicked = False
+                    for sel in continue_selectors:
+                        try:
+                            if sb.is_element_visible(sel):
+                                sb.click(sel)
+                                clicked = True
+                                print("🖱️ 已点击 'Continue with the free plan' 按钮, 等待续期弹窗...")
+                                sb.sleep(6)
+                                break
+                        except Exception:
+                            pass
+                    if clicked:
+                        break
+                    if js(sb, TURNSTILE_EXISTS_JS, False):
+                        break
+                    sb.sleep(1)
+
+                # 点 "Continue with the free plan" 后也可能再弹广告, 处理 Turnstile 前再确认一次
+                ensure_no_ad(sb)
+
+                if not dialog_present(sb):
+                    print("⚠️ 续期弹窗不存在, 重新点击外层续期按钮...")
+                    _kind, _cd, _btn, _sel = find_renew_state(sb, wait_billing_content(sb))
+                    if _kind == "renew" and _sel:
+                        outer_renew_selector = _sel
+                        sb.click(_sel)
+                        sb.sleep(6)
+                        continue
+                    print(f"⚠️ 外层续期按钮也找不到 (kind={_kind}), 停止重试")
+                    break
+
+                # 处理弹窗中的 Turnstile —— 与登录界面同一套 solve_turnstile 逻辑
+                turnstile_passed = True  # 未检测到 Turnstile 时视为无需验证
+                if wait_turnstile_present(sb, timeout=30):
+                    turnstile_passed = handle_turnstile(sb, timeout=120)
+                else:
+                    print("ℹ️ 弹窗内未检测到 Turnstile (30s), 可能无需验证")
+
+                if not turnstile_passed:
+                    print("❌ Turnstile 验证最终未通过, 打印现场诊断:")
                     try:
-                        if sb.is_element_visible(sel):
-                            sb.click(sel)
-                            clicked = True
-                            print("🖱️ 已点击 'Continue with the free plan' 按钮, 等待续期弹窗...")
-                            sb.sleep(6)
-                            break
+                        diag_turnstile_dom(sb)
                     except Exception:
                         pass
-                if clicked:
+                    try:
+                        sb.save_screenshot("turnstile_failed.png")
+                        print("📸 已保存失败截图: turnstile_failed.png")
+                    except Exception:
+                        pass
+                    print("❌ Turnstile 验证最终未通过，脚本退出")
+                    send_telegram_message(format_notification("❌ 续期失败", error="Turnstile 验证未通过"))
+                    return
+
+                # 广告可能在 Turnstile 期间盖上来, 关广告后弹窗可能已消失
+                ensure_no_ad(sb)
+                if not dialog_present(sb):
+                    print("⚠️ Turnstile 后续期弹窗已消失, 重新走弹窗流程...")
+                    _kind, _cd, _btn, _sel = find_renew_state(sb, wait_billing_content(sb))
+                    if _kind == "renew" and _sel:
+                        outer_renew_selector = _sel
+                        sb.click(_sel)
+                        sb.sleep(6)
+                        continue
                     break
-                if js(sb, TURNSTILE_EXISTS_JS, False):
-                    break
-                sb.sleep(1)
 
-            # 点 "Continue with the free plan" 后也可能再弹广告, 处理 Turnstile 前再确认一次
-            ensure_no_ad(sb)
-
-            # 处理弹窗中的 Turnstile —— 与登录界面同一套 solve_turnstile 逻辑
-            turnstile_passed = True  # 未检测到 Turnstile 时视为无需验证
-            if wait_turnstile_present(sb, timeout=30):
-                turnstile_passed = handle_turnstile(sb, timeout=120)
-            else:
-                print("ℹ️ 弹窗内未检测到 Turnstile (30s), 可能无需验证")
-
-            if not turnstile_passed:
-                print("❌ Turnstile 验证最终未通过, 打印现场诊断:")
-                try:
-                    diag_turnstile_dom(sb)
-                except Exception:
-                    pass
-                try:
-                    sb.save_screenshot("turnstile_failed.png")
-                    print("📸 已保存失败截图: turnstile_failed.png")
-                except Exception:
-                    pass
-                print("❌ Turnstile 验证最终未通过，脚本退出")
-                send_telegram_message(format_notification("❌ 续期失败", error="Turnstile 验证未通过"))
-                return
-
-            # 点击续期按钮
-            print("⏳ 等待续期按钮可用并点击...")
-            time.sleep(5) 
-
-            modal_button_clicked = False
-            try:
+                # 点击弹窗内的续期按钮 (只认弹窗内, 不点账单页同名按钮)
+                print("⏳ 等待续期按钮可用并点击...")
+                time.sleep(3)
                 selector, modal_text = find_modal_renew_button(sb)
                 if not selector:
-                    selector = 'div[role="dialog"] button.btn-primary'
-                sb.click(selector, timeout=8)
-                modal_button_clicked = True
-                print(f"✅ 已点击续期按钮: '{modal_text}'")
-            except Exception as e:
-                print(f"续期按钮点击失败: {e}")
-                log_buttons(sb)
+                    print("⚠️ 弹窗内未找到续期按钮, 重新走弹窗流程...")
+                    log_buttons(sb)
+                    continue
+                try:
+                    sb.click(selector, timeout=8)
+                    modal_button_clicked = True
+                    print(f"✅ 已点击弹窗续期按钮: '{modal_text}'")
+                except Exception as e:
+                    print(f"续期按钮点击失败: {e}")
+                    log_buttons(sb)
+                    continue
+
+                # 点完不急着刷新: 先等成功提示/冷却/到期日变化, 广告盖上来就关掉再等
+                for _ in range(15):
+                    sb.sleep(1)
+                    if renew_succeeded(sb, current_expiry):
+                        print("✅ 页面已确认续期成功")
+                        break
+                    if is_ad_vignette(sb):
+                        ensure_no_ad(sb)
+                else:
+                    print("⚠️ 点击后 15s 未确认续期成功")
+                if renew_succeeded(sb, current_expiry):
+                    break
+                if not dialog_present(sb):
+                    _kind, _cd, _btn, _sel = find_renew_state(sb, page_text(sb))
+                    if _kind == "cooldown":
+                        break
+                    if _kind == "renew" and _sel and renew_attempt < 3:
+                        print("🔄 续期未生效且按钮仍可用, 重新走弹窗流程...")
+                        outer_renew_selector = _sel
+                        sb.click(_sel)
+                        sb.sleep(6)
+                        continue
+                break
 
             sb.sleep(5)
             sb.refresh()
