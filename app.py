@@ -1005,6 +1005,31 @@ def dialog_present(sb) -> bool:
     except Exception:
         return False
 
+_MODAL_BUTTON_STATE_JS = """
+var d = document.querySelector('div[role="dialog"]');
+if (!d) return null;
+var els = d.querySelectorAll('button, a, [role="button"]');
+for (var i = 0; i < els.length; i++) {
+    var t = (els[i].innerText || els[i].textContent || '').trim().replace(/\\s+/g, ' ');
+    if (/续期\\s*4\\s*天|Renew for 4 days|确认续期/.test(t)) {
+        var r = els[i].getBoundingClientRect();
+        return {text: t, disabled: !!els[i].disabled,
+                aria: els[i].getAttribute('aria-disabled') || '',
+                cls: (els[i].className || '').toString().slice(0, 80),
+                x: r.left + r.width / 2, y: r.top + r.height / 2,
+                w: r.width, h: r.height};
+    }
+}
+return null;
+"""
+
+def modal_button_state(sb):
+    try:
+        st = js(sb, _MODAL_BUTTON_STATE_JS, None)
+        return st if isinstance(st, dict) else None
+    except Exception:
+        return None
+
 def renew_succeeded(sb, current_expiry) -> bool:
     """不刷新页面, 先看成功提示 / 冷却倒计时 / 到期日变化"""
     try:
@@ -1029,7 +1054,7 @@ def is_no_deployment(text: str) -> bool:
 def log_buttons(sb):
     buttons = [b for b in list_buttons(sb) if b]
     print(f"🔍 页面按钮({len(buttons)}): " + " | ".join(buttons[:30])[:500])
-SCRIPT_VERSION = "2026-12-30-modal-retry-v5"
+SCRIPT_VERSION = "2026-12-30-button-enabled-v6"
 
 
 # 主流程
@@ -1255,22 +1280,61 @@ def main():
                         continue
                     break
 
-                # 点击弹窗内的续期按钮 (只认弹窗内, 不点账单页同名按钮)
+                # 点击弹窗内的续期按钮 (只认弹窗内, 不点账单页同名按钮)。
+                # 按钮在真人验证完成前是 disabled 的, 必须等它变可用再点,
+                # 点 disabled 按钮不会报错也不会提交 (2026-12-30 运行 #23 就是这样)
                 print("⏳ 等待续期按钮可用并点击...")
-                time.sleep(3)
                 selector, modal_text = find_modal_renew_button(sb)
                 if not selector:
                     print("⚠️ 弹窗内未找到续期按钮, 重新走弹窗流程...")
                     log_buttons(sb)
                     continue
-                try:
-                    sb.click(selector, timeout=8)
-                    modal_button_clicked = True
-                    print(f"✅ 已点击弹窗续期按钮: '{modal_text}'")
-                except Exception as e:
-                    print(f"续期按钮点击失败: {e}")
-                    log_buttons(sb)
+                state = None
+                reset_done = False
+                for wait_i in range(16):
+                    state = modal_button_state(sb)
+                    if state is None:
+                        break
+                    if wait_i % 5 == 0:
+                        print(f"🔎 续期按钮状态: {state}")
+                    if not state.get("disabled") and state.get("aria") != "true":
+                        break
+                    if is_ad_vignette(sb):
+                        ensure_no_ad(sb)
+                    if wait_i == 6 and not reset_done:
+                        # 有 token 但按钮仍禁用: 页面回调可能没触发, 重置验证再解一次
+                        print("⚠️ 有 token 但续期按钮仍禁用, 重置 Turnstile 重新验证...")
+                        reset_done = True
+                        try:
+                            js(sb, "try { if (window.turnstile && window.turnstile.reset) window.turnstile.reset(); } catch(e) {} return true;", True)
+                        except Exception:
+                            pass
+                        sb.sleep(2)
+                        handle_turnstile(sb, timeout=90)
+                        ensure_no_ad(sb)
+                    sb.sleep(2)
+                state = modal_button_state(sb)
+                print(f"🔎 点击前续期按钮状态: {state}")
+                if state is None or state.get("disabled") or state.get("aria") == "true":
+                    print("⚠️ 续期按钮仍不可用, 本轮不点击, 重新走弹窗流程...")
                     continue
+                try:
+                    # 真实鼠标坐标点击优先, 避免 JS 点击对 React 按钮无效
+                    _mouse_click(sb, state["x"], state["y"])
+                    modal_button_clicked = True
+                    print(f"✅ 已坐标点击弹窗续期按钮: '{modal_text}' ({state['x']:.0f}, {state['y']:.0f})")
+                except Exception as e:
+                    print(f"坐标点击失败 ({e}), 改用元素点击...")
+                    try:
+                        sb.click(selector, timeout=8)
+                        modal_button_clicked = True
+                        print(f"✅ 已点击弹窗续期按钮: '{modal_text}'")
+                    except Exception as e2:
+                        print(f"续期按钮点击失败: {e2}")
+                        log_buttons(sb)
+                        continue
+                sb.sleep(2)
+                print(f"🔎 点击后弹窗存在={dialog_present(sb)}, 按钮状态: {modal_button_state(sb)}")
 
                 # 点完不急着刷新: 先等成功提示/冷却/到期日变化, 广告盖上来就关掉再等
                 for _ in range(15):
