@@ -318,6 +318,18 @@ switch ($type) {
     "hysteria2" {
         # Actions runner 无 IPv6 路由, UDP socket 绑 [::] 发 IPv4 会报 unreachable network
         $outbound.inet4_bind_address = "0.0.0.0"
+        # 先把节点域名解析成 IPv4 再写入配置, 避免 sing-box 用 IPv6 socket 发 IPv4 包
+        try {
+            $v4 = [System.Net.Dns]::GetHostAddresses($server) |
+                Where-Object { $_.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork } |
+                Select-Object -First 1
+            if ($v4) {
+                $outbound.server = $v4.IPAddressToString
+                Write-Host "[INFO] 节点域名已解析为 IPv4 并写入配置"
+            }
+        } catch {
+            Write-Host "[WARN] 节点域名 IPv4 解析失败, 保持域名配置"
+        }
         $outbound.up_mbps = $up
         $outbound.down_mbps = $down
         if ($mport) {
